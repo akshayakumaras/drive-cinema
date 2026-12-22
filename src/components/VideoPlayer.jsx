@@ -20,6 +20,8 @@ import {
   Loader2,
   AlertCircle,
   ChevronRight,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { parseSubtitles, getActiveCue } from '../utils/subtitles';
 
@@ -73,6 +75,9 @@ export default function VideoPlayer({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
+  const [isLocked, setIsLocked] = useState(false);
+  const [showUnlockPrompt, setShowUnlockPrompt] = useState(false);
+  const unlockTimerRef = useRef(null);
 
   // Active menus: null | 'audio' | 'subtitles' | 'settings' | 'videos'
   const [activeMenu, setActiveMenu] = useState(null);
@@ -262,6 +267,14 @@ export default function VideoPlayer({
 
   // Controls auto-hide
   const bumpControls = useCallback(() => {
+    if (isLocked) {
+      setShowUnlockPrompt(true);
+      if (unlockTimerRef.current) clearTimeout(unlockTimerRef.current);
+      unlockTimerRef.current = setTimeout(() => {
+        setShowUnlockPrompt(false);
+      }, 3000);
+      return;
+    }
     setShowControls(true);
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     hideTimerRef.current = setTimeout(() => {
@@ -269,12 +282,13 @@ export default function VideoPlayer({
         setShowControls(false);
       }
     }, 3000);
-  }, [isPlaying, activeMenu]);
+  }, [isLocked, isPlaying, activeMenu]);
 
   useEffect(() => {
     bumpControls();
     return () => {
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+      if (unlockTimerRef.current) clearTimeout(unlockTimerRef.current);
     };
   }, [isPlaying, activeMenu, bumpControls]);
 
@@ -316,11 +330,14 @@ export default function VideoPlayer({
     if (!el) return;
     if (!document.fullscreenElement) {
       if (el.requestFullscreen) {
-        el.requestFullscreen();
+        el.requestFullscreen().then(() => {
+          window.screen?.orientation?.lock?.('landscape').catch(() => {});
+        }).catch(() => {});
       } else if (vid && vid.webkitEnterFullscreen) {
         vid.webkitEnterFullscreen();
       }
     } else {
+      window.screen?.orientation?.unlock?.();
       document.exitFullscreen?.();
     }
   }, []);
@@ -359,6 +376,7 @@ export default function VideoPlayer({
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e) => {
+      if (isLocked) return;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
       switch (e.key.toLowerCase()) {
         case ' ':
@@ -397,7 +415,7 @@ export default function VideoPlayer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [togglePlay, toggleFullscreen, seekTo, video]);
+  }, [isLocked, togglePlay, toggleFullscreen, seekTo, video]);
 
   const activeCue = getActiveCue(parsedCues, currentTime);
 
@@ -488,13 +506,19 @@ export default function VideoPlayer({
         playsInline
         onClick={(e) => {
           e.stopPropagation();
+          if (isLocked) {
+            bumpControls();
+            return;
+          }
           if (activeMenu) {
             setActiveMenu(null);
           } else {
             togglePlay();
           }
         }}
-        onDoubleClick={toggleFullscreen}
+        onDoubleClick={() => {
+          if (!isLocked) toggleFullscreen();
+        }}
         onPlay={() => {
           setIsPlaying(true);
           if (currentAudioTrack?.type === 'external' && extAudioRef.current) {
@@ -614,10 +638,30 @@ export default function VideoPlayer({
         </div>
       )}
 
+      {/* Locked Screen Floating Unlock Button */}
+      {isLocked && showUnlockPrompt && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute inset-x-0 bottom-6 flex justify-center z-30 pointer-events-auto"
+        >
+          <button
+            onClick={() => {
+              setIsLocked(false);
+              setShowUnlockPrompt(false);
+              setShowControls(true);
+            }}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-full bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-700 text-white text-xs font-semibold shadow-2xl backdrop-blur-md transition"
+          >
+            <Unlock className="w-4 h-4 text-indigo-400" />
+            Screen Locked • Tap to Unlock
+          </button>
+        </div>
+      )}
+
       {/* Top Gradient Header */}
       <div
         className={`absolute top-0 inset-x-0 p-4 bg-gradient-to-b from-black/80 via-black/40 to-transparent flex items-center justify-between transition-opacity duration-300 z-10 ${
-          showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          !isLocked && showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
         <div className="min-w-0">
@@ -644,7 +688,7 @@ export default function VideoPlayer({
       <div
         onClick={(e) => e.stopPropagation()}
         className={`absolute bottom-0 inset-x-0 pt-10 pb-3 px-4 bg-gradient-to-t from-black/95 via-black/70 to-transparent transition-opacity duration-300 z-20 ${
-          showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          !isLocked && showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
         {/* Seek Bar */}
@@ -799,6 +843,23 @@ export default function VideoPlayer({
               className="hidden sm:flex p-1.5 rounded-lg text-zinc-200 hover:text-white hover:bg-white/10 transition"
             >
               <PictureInPicture2 className="w-4 h-4 md:w-5 md:h-5" />
+            </button>
+
+            <button
+              onClick={() => {
+                setActiveMenu(null);
+                setIsLocked(true);
+                setShowControls(false);
+                setShowUnlockPrompt(true);
+                if (unlockTimerRef.current) clearTimeout(unlockTimerRef.current);
+                unlockTimerRef.current = setTimeout(() => {
+                  setShowUnlockPrompt(false);
+                }, 2500);
+              }}
+              title="Lock Screen (Prevent Mistouch)"
+              className="p-1.5 rounded-lg text-zinc-200 hover:text-white hover:bg-white/10 transition"
+            >
+              <Lock className="w-4 h-4 md:w-5 md:h-5" />
             </button>
 
             <button
