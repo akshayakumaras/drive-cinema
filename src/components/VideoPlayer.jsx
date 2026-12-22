@@ -77,7 +77,15 @@ export default function VideoPlayer({
   const [showControls, setShowControls] = useState(true);
   const [isLocked, setIsLocked] = useState(false);
   const [showUnlockPrompt, setShowUnlockPrompt] = useState(false);
+  const [seekFeedback, setSeekFeedback] = useState(null); // { dir: 'back' | 'forward', key: number }
   const unlockTimerRef = useRef(null);
+  const lastTapRef = useRef({ time: 0, x: 0 });
+  const singleTapTimerRef = useRef(null);
+  const seekFeedbackTimerRef = useRef(null);
+
+  const isTouchDevice =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
 
   // Active menus: null | 'audio' | 'subtitles' | 'settings' | 'videos'
   const [activeMenu, setActiveMenu] = useState(null);
@@ -237,7 +245,7 @@ export default function VideoPlayer({
     return () => {
       stopSynthAudio();
     };
-  }, [activeAudioId, video?.id]);
+  }, [activeAudioId, video?.id, video?.audioTracks?.length]);
 
   // Sync volume & mute
   useEffect(() => {
@@ -289,6 +297,8 @@ export default function VideoPlayer({
     return () => {
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
       if (unlockTimerRef.current) clearTimeout(unlockTimerRef.current);
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      if (seekFeedbackTimerRef.current) clearTimeout(seekFeedbackTimerRef.current);
     };
   }, [isPlaying, activeMenu, bumpControls]);
 
@@ -323,6 +333,75 @@ export default function VideoPlayer({
       extAudioRef.current.currentTime = clamped;
     }
   }, [currentAudioTrack]);
+
+  const triggerSeekFeedback = useCallback((dir) => {
+    setSeekFeedback({ dir, key: Date.now() });
+    if (seekFeedbackTimerRef.current) clearTimeout(seekFeedbackTimerRef.current);
+    seekFeedbackTimerRef.current = setTimeout(() => {
+      setSeekFeedback(null);
+    }, 650);
+  }, []);
+
+  const handleVideoTapOrClick = (e) => {
+    e.stopPropagation();
+    if (isLocked) {
+      bumpControls();
+      return;
+    }
+    if (activeMenu) {
+      setActiveMenu(null);
+      return;
+    }
+
+    if (!isTouchDevice) {
+      togglePlay();
+      return;
+    }
+
+    // Mobile / Tablet touch: detect double-tap left/right for -10s / +10s
+    const now = Date.now();
+    const rect = containerRef.current?.getBoundingClientRect();
+    const relX = rect ? (e.clientX - rect.left) / rect.width : 0.5;
+    const isDoubleTap = now - lastTapRef.current.time < 300;
+
+    if (isDoubleTap) {
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      lastTapRef.current = { time: 0, x: relX };
+
+      if (relX < 0.4) {
+        seekTo((videoRef.current?.currentTime || 0) - 10);
+        triggerSeekFeedback('back');
+      } else if (relX > 0.6) {
+        seekTo((videoRef.current?.currentTime || 0) + 10);
+        triggerSeekFeedback('forward');
+      } else {
+        togglePlay();
+      }
+    } else {
+      lastTapRef.current = { time: now, x: relX };
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = setTimeout(() => {
+        setShowControls((prev) => !prev);
+      }, 260);
+    }
+  };
+
+  const detectNativeAudioTracks = (vid) => {
+    if (vid?.audioTracks && vid.audioTracks.length > 1) {
+      const list = [];
+      for (let i = 0; i < vid.audioTracks.length; i++) {
+        const t = vid.audioTracks[i];
+        list.push({
+          id: `native-${i}`,
+          index: i,
+          label: t.label || `Audio Track ${i + 1} (${t.language || 'und'})`,
+          lang: t.language || 'und',
+          type: 'native-track',
+        });
+      }
+      setNativeAudioTracks(list);
+    }
+  };
 
   const toggleFullscreen = useCallback(() => {
     const el = containerRef.current;
@@ -504,20 +583,9 @@ export default function VideoPlayer({
         src={selectedQualitySrc || video.src}
         preload={dataSaverMode ? 'metadata' : 'auto'}
         playsInline
-        onClick={(e) => {
-          e.stopPropagation();
-          if (isLocked) {
-            bumpControls();
-            return;
-          }
-          if (activeMenu) {
-            setActiveMenu(null);
-          } else {
-            togglePlay();
-          }
-        }}
+        onClick={handleVideoTapOrClick}
         onDoubleClick={() => {
-          if (!isLocked) toggleFullscreen();
+          if (!isLocked && !isTouchDevice) toggleFullscreen();
         }}
         onPlay={() => {
           setIsPlaying(true);
@@ -537,7 +605,10 @@ export default function VideoPlayer({
           }
         }}
         onWaiting={() => setIsBuffering(true)}
-        onCanPlay={() => setIsBuffering(false)}
+        onCanPlay={(e) => {
+          setIsBuffering(false);
+          detectNativeAudioTracks(e.currentTarget);
+        }}
         onLoadedMetadata={(e) => {
           const vid = e.currentTarget;
           setDuration(vid.duration || 0);
@@ -549,20 +620,7 @@ export default function VideoPlayer({
               setCurrentTime(resumeTime);
             }
           }
-          if (vid.audioTracks && vid.audioTracks.length > 1) {
-            const list = [];
-            for (let i = 0; i < vid.audioTracks.length; i++) {
-              const t = vid.audioTracks[i];
-              list.push({
-                id: `native-${i}`,
-                index: i,
-                label: t.label || `Audio Track ${i + 1} (${t.language || 'und'})`,
-                lang: t.language || 'und',
-                type: 'native-track',
-              });
-            }
-            setNativeAudioTracks(list);
-          }
+          detectNativeAudioTracks(vid);
         }}
         onTimeUpdate={(e) => {
           const vid = e.currentTarget;
@@ -635,6 +693,27 @@ export default function VideoPlayer({
           >
             {activeCue.text}
           </span>
+        </div>
+      )}
+
+      {/* Mobile Double-Tap Seek Feedback (-10s / +10s) */}
+      {seekFeedback && (
+        <div
+          key={seekFeedback.key}
+          className={`absolute inset-y-0 ${
+            seekFeedback.dir === 'back' ? 'left-0 w-1/3' : 'right-0 w-1/3'
+          } flex items-center justify-center pointer-events-none z-20`}
+        >
+          <div className="flex flex-col items-center gap-1 px-4 py-3 rounded-2xl bg-black/65 backdrop-blur-md text-white animate-pulse">
+            {seekFeedback.dir === 'back' ? (
+              <RotateCcw className="w-7 h-7 text-indigo-400" />
+            ) : (
+              <RotateCw className="w-7 h-7 text-indigo-400" />
+            )}
+            <span className="text-xs font-semibold">
+              {seekFeedback.dir === 'back' ? '-10s' : '+10s'}
+            </span>
+          </div>
         </div>
       )}
 
@@ -900,6 +979,11 @@ export default function VideoPlayer({
                   ))}
                 </div>
                 <div className="border-t border-zinc-800 mt-2 pt-2 space-y-1">
+                  {allAudioTracks.length <= 1 && (
+                    <p className="px-2.5 py-1 text-[10px] leading-snug text-zinc-400">
+                      Browsers hide embedded multi-language audio in MKV/MP4 by default. Attach an audio file below or use Safari.
+                    </p>
+                  )}
                   <button
                     onClick={() => audioInputRef.current?.click()}
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-zinc-300 hover:bg-white/10 transition"
