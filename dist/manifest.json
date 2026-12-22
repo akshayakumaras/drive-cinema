@@ -1,0 +1,10 @@
+{
+  "name": "DriveCinema",
+  "short_name": "DriveCinema",
+  "description": "Stream Google Drive videos with audio track switching, subtitles, and playlists.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#4f46e5",
+  "orientation": "any"
+}
